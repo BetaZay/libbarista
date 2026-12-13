@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.20)
+project(BaristaExamples LANGUAGES C CXX)
+
+if(NOT TARGET Barista::barista)
+    find_package(Barista CONFIG REQUIRED)
+endif()
+add_executable(barista-input input.c)
+target_compile_features(barista-input PRIVATE c_std_99)
+target_link_libraries(barista-input PRIVATE Barista::barista)
+add_executable(barista-video video.cpp)
+target_compile_features(barista-video PRIVATE cxx_std_17)
+target_link_libraries(barista-video PRIVATE Barista::barista)
+get_target_property(barista_type Barista::barista TYPE)
+if(WIN32 AND barista_type STREQUAL "SHARED_LIBRARY")
+    foreach(example barista-input barista-video)
+        add_custom_command(TARGET ${example} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:Barista::barista>" "$<TARGET_FILE_DIR:${example}>")
+    endforeach()
+endif()

@@ -1,0 +1,4 @@
+BARISTA_1 {
+    global: barista_*;
+    local: *;
+};
