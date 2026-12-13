@@ -19,9 +19,14 @@ if(TARGET Barista::engine)
 endif()
 get_target_property(barista_type Barista::barista TYPE)
 if(WIN32 AND barista_type STREQUAL "SHARED_LIBRARY")
+    # All examples share one output directory. Copy the DLL once even when
+    # several projects finish linking simultaneously under MSBuild.
+    add_custom_target(barista-example-runtime
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:barista-input>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:Barista::barista>" "$<TARGET_FILE_DIR:barista-input>"
+        VERBATIM)
     foreach(example barista-input barista-video barista-nfc)
-        add_custom_command(TARGET ${example} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:Barista::barista>" "$<TARGET_FILE_DIR:${example}>")
+        add_dependencies(${example} barista-example-runtime)
     endforeach()
 endif()

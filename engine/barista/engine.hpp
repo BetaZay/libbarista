@@ -2,20 +2,44 @@
 
 #pragma once
 
-#include <barista/engine/api/app_hook.h>
+#include <barista/engine/api/gamepad_motion.h>
+#include <barista/engine/api/keyboard.h>
 #include <barista/engine/api/nfc_reader.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace barista::api
+{
+    inline constexpr std::size_t Width = 864, Height = 480;
+    inline constexpr std::size_t FrameBytes = Width * Height * 3 / 2;
+}
 
 namespace barista
 {
-    // Linux AppHook server. The host supplies GamePad input and consumes the
+    // Linux media server. The host supplies GamePad input and consumes the
     // connector's media. An optional NFC reader must outlive the engine.
     class Engine
     {
     public:
-        using ConnectedAppInfo = api::AppHook::ConnectedAppInfo;
+        struct ConnectedAppInfo
+        {
+            bool connected = false;
+            uint32_t pid = 0;
+            uint32_t uid = 0;
+            std::string name;
+            std::string idle_logo;
+            uint64_t connected_at = 0;
+            uint64_t last_seen = 0;
+        };
 
         Engine();
         explicit Engine(api::NfcReader& reader);
+        ~Engine();
         Engine(const Engine&) = delete;
         Engine& operator=(const Engine&) = delete;
 
@@ -23,6 +47,7 @@ namespace barista
         void stop();
         bool connected() const;
         ConnectedAppInfo connected_app() const;
+        static bool read_app_lock(const std::string& socket_path, ConnectedAppInfo& info);
         uint64_t connection_revision() const;
 
         // Video is a complete 864x480 I420 picture. The connector's idle art
@@ -42,6 +67,7 @@ namespace barista
         bool submit_keyboard_result(const api::KeyboardResult& result, uint64_t connectionRevision);
 
     private:
-        api::AppHook hook_;
+        class Impl;
+        std::unique_ptr<Impl> m_impl;
     };
 }

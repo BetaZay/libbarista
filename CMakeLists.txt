@@ -1,12 +1,21 @@
 cmake_minimum_required(VERSION 3.20)
-project(libbarista VERSION 0.2.0 DESCRIPTION "Barista GamePad client SDK" LANGUAGES C CXX)
+project(libbarista VERSION 0.3.0 DESCRIPTION "Barista GamePad SDK" LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
-option(BUILD_SHARED_LIBS "Build a shared library" ON)
-option(BARISTA_BUILD_EXAMPLES "Build consumer examples" ON)
-set(BARISTA_SOURCE_DIR "" CACHE PATH "Optional Barista checkout for the Linux engine library and compatibility test")
+set(BARISTA_STANDALONE OFF)
+set(engine_default OFF)
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(BARISTA_STANDALONE ON)
+    option(BUILD_SHARED_LIBS "Build a shared client library" ON)
+    option(BARISTA_BUILD_EXAMPLES "Build consumer examples" ON)
+    set(BARISTA_SOURCE_DIR "" CACHE PATH "Optional Barista checkout for the NFC compatibility test")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(engine_default ON)
+    endif()
+endif()
+option(BARISTA_BUILD_ENGINE "Build the Linux GamePad media server" ${engine_default})
 
 set(core src/client.cpp src/info.cpp src/pixels.cpp)
 if(WIN32)
@@ -29,31 +38,40 @@ function(barista_target target)
     endif()
 endfunction()
 
-add_library(barista ${core} ${platform})
-add_library(Barista::barista ALIAS barista)
-barista_target(barista)
-target_include_directories(barista PUBLIC
+add_library(barista_sdk ${core} ${platform})
+add_library(Barista::barista ALIAS barista_sdk)
+barista_target(barista_sdk)
+target_include_directories(barista_sdk PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-target_link_libraries(barista PRIVATE ${platform_libs})
-set_target_properties(barista PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 1
+target_link_libraries(barista_sdk PRIVATE ${platform_libs})
+set_target_properties(barista_sdk PROPERTIES OUTPUT_NAME barista EXPORT_NAME barista
+    VERSION ${PROJECT_VERSION} SOVERSION 1
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 if(BUILD_SHARED_LIBS)
-    target_compile_definitions(barista PRIVATE BARISTA_BUILD)
+    target_compile_definitions(barista_sdk PRIVATE BARISTA_BUILD)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(exports "${CMAKE_CURRENT_SOURCE_DIR}/cmake/exports.map")
-        target_link_options(barista PRIVATE "LINKER:--version-script=${exports}")
-        set_property(TARGET barista APPEND PROPERTY LINK_DEPENDS "${exports}")
+        target_link_options(barista_sdk PRIVATE "LINKER:--version-script=${exports}")
+        set_property(TARGET barista_sdk APPEND PROPERTY LINK_DEPENDS "${exports}")
     endif()
 else()
-    target_compile_definitions(barista PUBLIC BARISTA_STATIC)
+    target_compile_definitions(barista_sdk PUBLIC BARISTA_STATIC)
 endif()
 
 set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/Barista")
 set(BARISTA_HAS_ENGINE OFF)
-if(BARISTA_SOURCE_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(BARISTA_BUILD_ENGINE)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "The Barista media server requires Linux")
+    endif()
     set(BARISTA_HAS_ENGINE ON)
     add_subdirectory(engine)
+endif()
+
+# Embedding the SDK must not add test, installation or packaging rules to the host.
+if(NOT BARISTA_STANDALONE)
+    return()
 endif()
 
 if(BARISTA_BUILD_EXAMPLES)
@@ -85,19 +103,26 @@ if(BUILD_TESTING)
     if(WIN32)
         barista_test(windows_transport src/windows.cpp ${core})
         target_link_libraries(windows_transport PRIVATE ws2_32 bcrypt)
+        barista_test(windows_discovery src/windows_discovery.cpp)
+        target_link_libraries(windows_discovery PRIVATE advapi32 windowsapp)
     else()
         barista_test(linux_session)
         target_link_libraries(linux_session PRIVATE Barista::barista)
-        if(BARISTA_HAS_ENGINE AND EXISTS "${BARISTA_SOURCE_DIR}/core/drh/nfc_protocol.h")
+        if(BARISTA_HAS_ENGINE)
             barista_test(barista_server)
-            target_include_directories(barista_server PRIVATE
-                "${CMAKE_CURRENT_BINARY_DIR}/engine/include/barista/engine" "${BARISTA_SOURCE_DIR}/core")
             target_link_libraries(barista_server PRIVATE Barista::barista Barista::engine)
+            barista_test(engine_protocol)
+            target_link_libraries(engine_protocol PRIVATE Barista::engine)
+            if(BARISTA_SOURCE_DIR)
+                target_compile_definitions(barista_server PRIVATE BARISTA_CHECK_UPSTREAM_NFC)
+                target_include_directories(barista_server BEFORE PRIVATE
+                    "${CMAKE_CURRENT_SOURCE_DIR}/include/barista/engine" "${BARISTA_SOURCE_DIR}/core")
+            endif()
         endif()
     endif()
 endif()
 
-install(TARGETS barista EXPORT BaristaTargets
+install(TARGETS barista_sdk EXPORT BaristaTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})

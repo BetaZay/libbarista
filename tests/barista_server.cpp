@@ -4,7 +4,9 @@
 // Exercise both SDK targets using the real Barista server and a simulated reader.
 #include <barista/barista.h>
 #include <barista/engine.hpp>
+#ifdef BARISTA_CHECK_UPSTREAM_NFC
 #include <drh/nfc_protocol.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -12,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -76,8 +79,16 @@ namespace
         {
             // Apply the engine's own protected-page checks to an in-memory image.
             if (previous != generation || !std::ranges::equal(expected, tag.pages) ||
-                !barista::drh::IsAmiiboSave(tag, desired))
+                desired.size() != Ntag215Bytes || !AmiiboId(tag))
                 return false;
+            for (size_t i = 0; i < desired.size(); ++i)
+            {
+                const bool protectedByte = i <= 16 || i == 19 || (i >= 52 && i < 128) || i >= 520;
+                if (protectedByte && desired[i] != tag.pages[i]) return false;
+            }
+#ifdef BARISTA_CHECK_UPSTREAM_NFC
+            if (!barista::drh::IsAmiiboSave(tag, desired)) return false;
+#endif
             tag.pages.assign(desired.begin(), desired.end());
             ++generation;
             state = NfcScanState::Written;
@@ -125,12 +136,14 @@ namespace
         barista::Engine server(reader);
         std::string error;
         if (!server.start(path, error)) throw std::runtime_error(error);
+        barista::Engine other;
+        require(!other.start(path, error), "second server replaced a live socket");
 
         barista_session* client = nullptr;
         require(barista_open(BARISTA_ABI_VERSION, path.c_str(), &client) == BARISTA_OK, "open client");
         std::unique_ptr<barista_session, decltype(&barista_close)> lifetime(client, barista_close);
         await([&] { return server.connected() && barista_connected(client) &&
-                           (barista_capabilities(client) & BARISTA_CAP_NFC); }, "AppHook handshake");
+                           (barista_capabilities(client) & BARISTA_CAP_NFC); }, "engine handshake");
 
         std::vector<uint8_t> rgb(854 * 480 * 3);
         for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = static_cast<uint8_t>(i % 251);
@@ -182,6 +195,24 @@ namespace
         await([&] { return barista_poll_keyboard(client, &result) == BARISTA_OK; }, "read keyboard reply");
         require(result.id == 1 && result.outcome == BARISTA_KEYBOARD_SUBMITTED &&
                 std::strcmp(result.text, "Bob") == 0, "keyboard result mismatch");
+        const auto revision = command.connectionRevision;
+        require(barista_poll_keyboard(client, &result) == BARISTA_NO_DATA, "keyboard reply repeated");
+        require(barista_request_keyboard(client, 7, "Secret", "caf\xc3\xa9", 4, 1) == BARISTA_OK, "UTF-8 request");
+        await([&] { return server.read_keyboard_command(command); }, "password keyboard");
+        require(command.request.password && command.request.initialText == "caf\xc3\xa9", "password or UTF-8 lost");
+        require(barista_cancel_keyboard(client, 7) == BARISTA_OK, "cancel request");
+        await([&] { return server.read_keyboard_command(command); }, "keyboard cancellation");
+        require(command.cancel && command.request.id == 7, "wrong cancellation");
+        require(!server.submit_keyboard_result({7, KeyboardOutcome::Cancelled, "secret"}, revision),
+                "cancelled keyboard included text");
+        require(server.submit_keyboard_result({7, KeyboardOutcome::Cancelled, {}}, revision), "cancel reply");
+        await([&] { return barista_poll_keyboard(client, &result) == BARISTA_OK; }, "receive cancellation");
+        require(result.outcome == BARISTA_KEYBOARD_CANCELLED && !result.text[0], "cancellation leaked text");
+        require(barista_request_keyboard(client, 8, "Name", "", 10, 0) == BARISTA_OK, "busy request");
+        await([&] { return server.read_keyboard_command(command); }, "busy keyboard");
+        require(server.submit_keyboard_result({8, KeyboardOutcome::Busy, {}}, revision), "busy reply");
+        await([&] { return barista_poll_keyboard(client, &result) == BARISTA_OK; }, "receive busy reply");
+        require(result.id == 8 && result.outcome == BARISTA_KEYBOARD_BUSY, "wrong busy result");
 
         check_nfc(client);
 
@@ -202,6 +233,21 @@ namespace
                 info.connected_at != 0 && info.last_seen >= info.connected_at &&
                 info.name == server.connected_app().name && info.idle_logo == path + ".idle.i420",
                 "app identity or idle logo metadata mismatch");
+        barista::Engine::ConnectedAppInfo owner;
+        require(server.read_app_lock(path, owner) && owner.connected && owner.pid == info.pid &&
+                owner.name == info.name && owner.idle_logo == info.idle_logo, "server lock lookup");
+        barista_session* contender = nullptr;
+        require(barista_open(BARISTA_ABI_VERSION, path.c_str(), &contender) == BARISTA_OK, "second client");
+        std::unique_ptr<barista_session, decltype(&barista_close)> competing(contender, barista_close);
+        barista_connection_info connection{};
+        await([&] {
+            return barista_get_connection_info(contender, &connection) == BARISTA_OK &&
+                   std::string_view(connection.rejection_reason).starts_with("Busy: already connected to");
+        }, "second client rejection");
+        competing.reset();
+        require(server.connected() && server.connection_revision() == revision, "second client displaced first");
+        std::this_thread::sleep_for(1100ms);
+        require(server.read_video(received, active) && active && received == reference, "paused game frame dropped");
 
         require(barista_set_active(client, 0) == BARISTA_OK, "set inactive");
         await([&] {
@@ -212,6 +258,21 @@ namespace
         require(server.read_video(received, active) && !active && received == fallback,
                 "server fallback missing after disconnect");
         require(barista_get_app_info(path.c_str(), &info) != BARISTA_OK, "stale app metadata");
+        require(!server.read_app_lock(path, owner) && !owner.connected, "stale owner after disconnect");
+        require(!server.submit_keyboard_result({9, KeyboardOutcome::Submitted, "old"}, revision),
+                "keyboard reply delivered after disconnect");
+        require(barista_open(BARISTA_ABI_VERSION, path.c_str(), &client) == BARISTA_OK, "replacement client");
+        lifetime.reset(client);
+        await([&] { return server.connected(); }, "reconnect");
+        require(server.connection_revision() != revision &&
+                !server.submit_keyboard_result({9, KeyboardOutcome::Submitted, "old"}, revision),
+                "old text passed to replacement client");
+        lifetime.reset();
+        await([&] { return !server.connected(); }, "replacement disconnect");
+        const auto lock = path + ".lock";
+        std::ofstream(lock) << "pid=99999999\nlast_seen=1\nidle_logo=" << path << '\n';
+        require(!server.read_app_lock(path, owner) && access(lock.c_str(), F_OK) != 0, "stale lock cleanup");
+        require(access(path.c_str(), F_OK) == 0, "stale lock metadata removed an unrelated file");
     }
 }
 

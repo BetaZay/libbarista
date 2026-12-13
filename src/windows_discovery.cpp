@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <string>
+#include <string_view>
 
 namespace barista::detail::windows
 {
@@ -41,7 +42,7 @@ namespace
         return queried && status.dwCurrentState == SERVICE_RUNNING ? status.dwProcessId : 0;
     }
 
-    bool query_service(std::string& reply, const std::atomic_bool& stopping)
+    bool query_service(std::string_view query, std::string& reply, const std::atomic_bool& stopping)
     {
         const DWORD pid = service_pid();
         if (!pid || stopping)
@@ -58,7 +59,7 @@ namespace
         if (!event)
             return false;
         const auto deadline = Clock::now() + 2s;
-        constexpr char query[] = "{\"method\":\"GetAppHook\",\"args\":[]}\n";
+        reply.clear();
         bool writing = true;
         char data[512];
         while (!stopping && Clock::now() < deadline && reply.size() < 4096)
@@ -67,7 +68,7 @@ namespace
             op.hEvent = event.get();
             ResetEvent(op.hEvent);
             DWORD n = 0;
-            const BOOL done = writing ? WriteFile(pipe.get(), query, sizeof(query) - 1, &n, &op)
+            const BOOL done = writing ? WriteFile(pipe.get(), query.data(), static_cast<DWORD>(query.size()), &n, &op)
                                       : ReadFile(pipe.get(), data, sizeof(data), &n, &op);
             if (!done)
             {
@@ -88,7 +89,7 @@ namespace
             }
             if (writing)
             {
-                if (n != sizeof(query) - 1)
+                if (n != query.size())
                     return false;
                 writing = false;
                 continue;
@@ -115,15 +116,38 @@ namespace
 
 bool discover(Endpoint& endpoint, const std::atomic_bool& stopping)
 {
+    return discover(endpoint, stopping, query_service);
+}
+
+bool discover(Endpoint& endpoint, const std::atomic_bool& stopping, ServiceQuery request)
+{
     std::string reply;
-    if (!query_service(reply, stopping) || stopping)
+    constexpr auto query = "{\"method\":\"GetMediaSession\",\"args\":[]}\n";
+    if (stopping || !request(query, reply, stopping) || stopping)
         return false;
     Apartment apartment;
     if (FAILED(apartment.status) && apartment.status != RPC_E_CHANGED_MODE)
         return false;
     try
     {
-        const auto response = winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(reply));
+        // The worker may be the last MTA user. A cached WinRT factory can
+        // outlive that apartment and become invalid on the next reconnect.
+        using winrt::Windows::Data::Json::IJsonObjectStatics;
+        IJsonObjectStatics parser{nullptr};
+        const winrt::hstring name{L"Windows.Data.Json.JsonObject"};
+        winrt::check_hresult(RoGetActivationFactory(static_cast<HSTRING>(winrt::get_abi(name)),
+            winrt::guid_of<IJsonObjectStatics>(), winrt::put_abi(parser)));
+        auto response = parser.Parse(winrt::to_hstring(reply));
+        // Older installed services do not expose the new method name. Never
+        // retry an account denial or a transport error through another route.
+        if (!response.GetNamedBoolean(L"ok", false) &&
+            response.GetNamedString(L"error", L"") == L"Unknown Windows backend method.")
+        {
+            constexpr auto legacy = "{\"method\":\"GetAppHook\",\"args\":[]}\n";
+            if (!request(legacy, reply, stopping) || stopping)
+                return false;
+            response = parser.Parse(winrt::to_hstring(reply));
+        }
         if (!response.GetNamedBoolean(L"ok", false))
             return false;
         const auto result = response.GetNamedObject(L"result");

@@ -2,14 +2,14 @@
 
 Connect a desktop app to a Wii U GamePad through [Barista](https://github.com/BetaZay/Barista). The SDK handles service discovery, reconnects, video conversion, audio buffering and input decoding. It exposes a C99 interface and a move-only C++17 wrapper. The library itself builds with C++20.
 
-Version 0.2.0 adds verified NFC saves, idle artwork, input callbacks, keyboard replacement and session diagnostics. Existing ABI 1 data layouts and symbols are preserved. Rebuild applications against the new headers and library to use the additions.
+Version 0.3.0 includes a standalone Linux media server and the client SDK. Both use the same private MUG1 protocol, including support for existing Barista installations. The C client ABI remains at version 1. Rebuild C++ engine consumers against the new headers and static library.
 
-Apps link to `Barista::barista`. The private transport speaks the AppHook protocol used by the existing engine. Barista owns pairing and the Wi-Fi adapter. The SDK needs no custom hardware, driver or additional server.
+Apps link to `Barista::barista`. A Linux host serving a GamePad session links to `Barista::engine`. Barista owns pairing, the Wi-Fi adapter and physical device access.
 
-| Platform | First release |
+| Platform | Connection |
 | --- | --- |
 | Linux | Connects to the local user's Barista session over a Unix socket. An explicit absolute socket path is also supported. |
-| Windows | Uses the installed Barista service to discover and authenticate the loopback connection. The current service still uses its Linux guest. |
+| Windows | Uses the installed Barista service to discover and authenticate the loopback connection. Discovery tries `GetMediaSession` and falls back to `GetAppHook` when an older service reports an unknown method. |
 
 The app can be a native Windows process. Running the radio directly on Windows without the guest remains separate work in Barista. No emulator source changes are needed to build or test this repo.
 
@@ -83,12 +83,24 @@ The [NFC example](examples/nfc.cpp) has two explicit modes. `barista-nfc --read 
 
 ## Optional Linux engine
 
-The Linux SDK can also include `Barista::engine`, a static C++20 server library built against Barista's own AppHook implementation. The [server interface](engine/barista/engine.hpp) supplies input and calibrated motion, reads video, PCM and rumble, manages fallback artwork, serves keyboard requests and exposes connected-app metadata. Supply an `api::NfcReader` that outlives the engine to serve NFC requests. The default constructor advertises no reader.
+Linux SDK builds include `Barista::engine` by default. This static C++20 library builds entirely from this repository. Include `<barista/engine.hpp>` and create a `barista::Engine`. The [server interface](engine/barista/engine.hpp) supplies raw input and calibrated motion, reads video, PCM and rumble, manages fallback artwork and serves keyboard requests. Supply an `api::NfcReader` that outlives the engine to serve NFC requests. The default constructor advertises no reader.
+
+Start the engine with an absolute path in a directory controlled by the host. Only one app can connect at a time. The host can inspect `connected_app()` and call `Engine::read_app_lock(path, info)` to look up a live owner and remove a stale lock. Client metadata lookups are read-only. Pass the original keyboard command’s connection revision when replying, so text cannot reach a replacement client.
 
 ```cmake
 find_package(Barista CONFIG REQUIRED COMPONENTS engine)
 target_link_libraries(my_host PRIVATE Barista::engine)
 ```
+
+To embed the SDK as a source dependency on Linux, set `BARISTA_BUILD_ENGINE` before adding the directory. Embedded builds omit packaging, tests and examples.
+
+```cmake
+set(BARISTA_BUILD_ENGINE ON)
+add_subdirectory(dependencies/libbarista EXCLUDE_FROM_ALL)
+target_link_libraries(my_host PRIVATE Barista::engine)
+```
+
+Both platforms expose the [C++20 motion, NFC and keyboard types](include/barista/engine/api) under `<barista/engine/api/>` through the client target. Include `<barista/engine/api/nfc_reader.h>` when implementing a reader.
 
 The [loopback example](examples/engine.cpp) uses both targets on a private temporary socket with simulated input. Normal client applications need only `Barista::barista`.
 
@@ -107,11 +119,11 @@ cmake --build build-consumer --config Release
 
 These commands use PowerShell or Bash. In Command Prompt, replace `$PWD` with `%CD%`. Add `-DBUILD_SHARED_LIBS=OFF` for a static build. To create a ZIP on Windows or a tarball on Linux, run `cpack -C Release` from the build directory.
 
-The standard tests use local fixtures and no Wi-Fi adapter. On Linux, add `-DBARISTA_SOURCE_DIR=/absolute/path/to/Barista` to build the optional engine target. A full checkout also enables a real-server integration test with a synthetic NFC reader. It compares converted frames, reads a tag, saves twice and rescans. The engine-enabled package includes the matching upstream files under `share/doc/libbarista/engine-source`. Point `BARISTA_SOURCE_DIR` there to rebuild the library without a full checkout.
+The standard tests use local fixtures without a Wi-Fi adapter. The Linux suite includes a real socket, SDK client and engine, a synthetic NFC reader, verified writes, keyboard cancellation, competing connections and legacy protocol records. Set `-DBARISTA_BUILD_ENGINE=OFF` for a client-only Linux build. Optionally pass `-DBARISTA_SOURCE_DIR=/absolute/path/to/Barista` to compare test writes against Barista’s hardware-side NFC save checks. Only the test needs this path.
 
 ## Project scope
 
-This SDK is a separate project. Existing Cemu and Azahar integrations continue using their current code until migrated. Shared-memory media and a guest-free Windows radio backend are future work.
+Pairing, adapter setup, radio streaming and the guest-free Windows backend belong to Barista. SDK tests and examples can run independently of emulator sources.
 
 ## License
 

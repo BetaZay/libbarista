@@ -4,8 +4,8 @@
 #pragma once
 
 #include <barista/barista.h>
-#include "gamepad_motion.h"
-#include "keyboard_text.h"
+#include <barista/engine/api/gamepad_motion.h>
+#include <barista/engine/api/keyboard_text.h>
 #include "transport.hpp"
 
 #include <algorithm>
@@ -37,38 +37,69 @@ namespace barista::wire
         return src[0] | uint32_t(src[1]) << 8 | uint32_t(src[2]) << 16 | uint32_t(src[3]) << 24;
     }
 
-    inline bool Send(detail::Connection& connection, Type type, uint32_t id, uint32_t offset,
-                     std::span<const uint8_t> payload)
+    inline std::span<const uint8_t> EncodeRecord(std::array<uint8_t, Header + Chunk>& record,
+        Type type, uint32_t id, uint32_t offset, std::span<const uint8_t> payload)
     {
-        if (payload.size() > Chunk) return false;
-        std::array<uint8_t, Header + Chunk> record;
+        if (payload.size() > Chunk) return {};
         Put(record.data(), Magic);
         Put(record.data() + 4, type);
         Put(record.data() + 8, id);
         Put(record.data() + 12, offset);
         std::copy(payload.begin(), payload.end(), record.begin() + Header);
-        return connection.send(std::span(record).first(Header + payload.size()));
+        return std::span(record).first(Header + payload.size());
+    }
+
+    inline bool Send(detail::Connection& connection, Type type, uint32_t id, uint32_t offset,
+                     std::span<const uint8_t> payload)
+    {
+        std::array<uint8_t, Header + Chunk> storage;
+        const auto record = EncodeRecord(storage, type, id, offset, payload);
+        return !record.empty() && connection.send(record);
+    }
+
+    constexpr size_t MotionInputBytes = 128 + 6 * sizeof(uint32_t);
+    inline bool ValidMotion(const GamePadMotion& motion)
+    {
+        for (size_t axis = 0; axis < 3; ++axis)
+        {
+            const float accel = motion.accelerationG[axis];
+            const float gyro = motion.angularVelocityDegreesPerSecond[axis];
+            if (!std::isfinite(accel) || std::abs(accel) > 16.0f ||
+                !std::isfinite(gyro) || std::abs(gyro) > 100000.0f)
+                return false;
+        }
+        return true;
+    }
+    inline std::array<uint8_t, MotionInputBytes> EncodeInput(std::span<const uint8_t, 128> report,
+                                                             const GamePadMotion& motion)
+    {
+        std::array<uint8_t, MotionInputBytes> bytes;
+        std::copy(report.begin(), report.end(), bytes.begin());
+        const auto sample = ValidMotion(motion) ? motion : DecodeGamePadMotion(report);
+        for (size_t axis = 0; axis < 3; ++axis)
+        {
+            Put(bytes.data() + 128 + axis * 4, std::bit_cast<uint32_t>(sample.accelerationG[axis]));
+            Put(bytes.data() + 140 + axis * 4, std::bit_cast<uint32_t>(sample.angularVelocityDegreesPerSecond[axis]));
+        }
+        return bytes;
     }
 
     inline bool DecodeInput(std::span<const uint8_t> data, barista_input& out)
     {
-        if (data.size() != 128 && data.size() != 152) return false;
+        if (data.size() != 128 && data.size() != MotionInputBytes) return false;
         std::copy_n(data.begin(), 128, out.raw);
         auto motion = DecodeGamePadMotion(data.first<128>());
-        if (data.size() == 152)
+        if (data.size() == MotionInputBytes)
         {
             auto sample = motion;
-            bool valid = true;
             for (size_t i = 0; i < 3; ++i)
             {
                 const auto accel = std::bit_cast<float>(Get(data.data() + 128 + 4 * i));
                 const auto gyro = std::bit_cast<float>(Get(data.data() + 140 + 4 * i));
-                if (!std::isfinite(accel) || std::abs(accel) > 16 ||
-                    !std::isfinite(gyro) || std::abs(gyro) > 100000) valid = false;
                 sample.accelerationG[i] = accel;
                 sample.angularVelocityDegreesPerSecond[i] = gyro;
             }
-            if (valid) motion = sample;
+            if (ValidMotion(sample)) motion = sample;
         }
         out.sequence = motion.sequence;
         std::copy_n(motion.accelerationG.begin(), 3, out.acceleration_g);

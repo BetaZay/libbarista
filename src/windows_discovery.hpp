@@ -6,6 +6,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace barista::detail::windows
 {
@@ -16,4 +18,6 @@ struct Endpoint
 };
 
 bool discover(Endpoint& endpoint, const std::atomic_bool& stopping);
+using ServiceQuery = bool (*)(std::string_view, std::string&, const std::atomic_bool&);
+bool discover(Endpoint& endpoint, const std::atomic_bool& stopping, ServiceQuery query);
 }
