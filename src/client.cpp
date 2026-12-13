@@ -1,5 +1,7 @@
 #include <barista/barista.h>
+#include "info.hpp"
 #include "pixels.hpp"
+#include "requests.hpp"
 #include "transport.hpp"
 #include "wire.hpp"
 
@@ -19,7 +21,7 @@ namespace
     namespace wire = barista::wire;
     constexpr size_t MaxAudioBytes = 4800 * 4;
     constexpr uint32_t BaseCapabilities = BARISTA_CAP_VIDEO | BARISTA_CAP_AUDIO | BARISTA_CAP_INPUT |
-        BARISTA_CAP_MOTION | BARISTA_CAP_RUMBLE | BARISTA_CAP_KEYBOARD;
+        BARISTA_CAP_MOTION | BARISTA_CAP_RUMBLE | BARISTA_CAP_KEYBOARD | BARISTA_CAP_IDLE;
 
     struct Picture
     {
@@ -52,77 +54,19 @@ namespace
         }
     };
 
-    struct Command
-    {
-        wire::Type type;
-        uint32_t id;
-        Bytes payload;
-
-        bool Send(Connection& socket) const { return wire::Send(socket, type, id, 0, payload); }
-    };
-
-    // Keep one request and its eventual result until the app polls it. A cancel
-    // sent before the first write replaces the queued request locally.
-    template<class Result, uint32_t Cancelled, wire::Type CancelType>
-    struct Request
-    {
-        uint32_t id = 0;
-        std::optional<Command> command;
-        bool cancelling = false;
-        std::optional<Result> result;
-
-        void Finish(const Result& value)
-        {
-            result = value;
-            id = 0;
-            command.reset();
-            cancelling = false;
-        }
-
-        void Abort()
-        {
-            if (!id) return;
-            Result reply{};
-            reply.id = id;
-            reply.outcome = Cancelled;
-            Finish(reply);
-        }
-
-        barista_status Start(Command value)
-        {
-            if (id || result) return BARISTA_BUSY;
-            id = value.id;
-            command.emplace(std::move(value));
-            return BARISTA_OK;
-        }
-
-        barista_status Cancel(uint32_t target)
-        {
-            if (!target) return BARISTA_INVALID_ARGUMENT;
-            if (id != target) return BARISTA_NO_DATA;
-            if (cancelling) return BARISTA_OK;
-            if (command) Abort();
-            else
-            {
-                cancelling = true;
-                command.emplace(Command{CancelType, id, {}});
-            }
-            return BARISTA_OK;
-        }
-
-        barista_status Poll(Result* out)
-        {
-            if (!result) return BARISTA_NO_DATA;
-            *out = *result;
-            result.reset();
-            return BARISTA_OK;
-        }
-    };
+    using barista::detail::Command;
 }
 
 struct barista_session
 {
-    std::string endpoint;
+    const std::string endpoint, resolved;
+    std::recursive_mutex callbackMutex;
+    barista_input_callback callback = nullptr;
+    void* callbackUser = nullptr;
+    std::shared_ptr<const Bytes> idle;
+    uint64_t idleRevision = 0, audioChunks = 0;
+    std::string rejection;
+    bool restart = false;
     std::atomic_bool stopping{false};
     std::mutex mutex;
     std::condition_variable wake;
@@ -135,11 +79,11 @@ struct barista_session
     Bytes audio;
     std::optional<barista_input> input;
     Clock::time_point received;
-    Request<barista_keyboard_result, BARISTA_KEYBOARD_CANCELLED, wire::KeyboardCancel> keyboard;
-    Request<barista_nfc_result, BARISTA_NFC_CANCELLED, wire::NfcCancel> nfc;
-    uint32_t keyboardLimit = 0;
+    barista::detail::KeyboardQueue keyboard;
+    barista::detail::NfcRequest nfc;
 
-    explicit barista_session(std::string path) : endpoint(std::move(path))
+    explicit barista_session(std::string path)
+        : endpoint(std::move(path)), resolved(barista::detail::effective_endpoint(endpoint))
     {
         stats.active = 1;
         audio.reserve(MaxAudioBytes);
@@ -178,41 +122,37 @@ struct barista_session
             if (!wire::DecodeInput(payload, report)) return false;
             const auto now = Clock::now();
             report.received_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
-            std::lock_guard lock(mutex);
-            report.revision = stats.revision;
-            ++stats.input_reports;
-            input = report;
-            received = now;
+            {
+                std::lock_guard lock(mutex);
+                if (!stats.connected || stopping) return false;
+                report.revision = stats.revision;
+                ++stats.input_reports;
+                input = report;
+                received = now;
+            }
+            // No session lock during a callback. Unregister waits for any
+            // invocation to finish, including when the caller owns the context.
+            std::lock_guard callbackLock(callbackMutex);
+            if (callback) callback(&report, callbackUser);
             return true;
         }
         std::lock_guard lock(mutex);
         if (type == wire::Reject)
         {
             stats.rejected = 1;
+            rejection.assign(reinterpret_cast<const char*>(payload.data()), std::min<size_t>(payload.size(), 1023));
             return false;
         }
         if (type == wire::NfcCapabilities && id == 0 && payload.size() == 4)
         {
-            if (wire::Get(payload.data()) & 1) stats.capabilities |= BARISTA_CAP_NFC;
-            else stats.capabilities &= ~uint32_t(BARISTA_CAP_NFC);
+            const uint32_t flags = wire::Get(payload.data());
+            stats.capabilities &= ~uint32_t(BARISTA_CAP_NFC | BARISTA_CAP_NFC_WRITE);
+            if (flags & 1u) stats.capabilities |= BARISTA_CAP_NFC;
+            if ((flags & 3u) == 3u) stats.capabilities |= BARISTA_CAP_NFC_WRITE;
             return true;
         }
-        if (type == wire::KeyboardReply && id && id == keyboard.id)
-        {
-            barista_keyboard_result reply{};
-            reply.id = id;
-            if (!wire::DecodeKeyboard(payload, keyboardLimit, reply)) return false;
-            keyboard.Finish(reply);
-            return true;
-        }
-        if (type == wire::NfcReply && id && id == nfc.id)
-        {
-            barista_nfc_result reply{};
-            reply.id = id;
-            if (!wire::DecodeNfc(payload, reply)) return false;
-            nfc.Finish(reply);
-            return true;
-        }
+        if (type == wire::KeyboardReply && id) return keyboard.Reply(id, payload);
+        if (type == wire::NfcReply && id) return nfc.Reply(id, payload);
         return false;
     }
 
@@ -239,6 +179,8 @@ struct barista_session
         auto heartbeat = Clock::now();
         uint32_t frameId = 0;
         Bytes pcm, video;
+        std::shared_ptr<const Bytes> logo;
+        uint64_t sentIdle = 0;
         pcm.reserve(MaxAudioBytes);
         size_t offset = 0;
         uint64_t epoch = 0;
@@ -251,24 +193,36 @@ struct barista_session
             {
                 std::unique_lock lock(mutex);
                 wake.wait_until(lock, heartbeat, [&] {
-                    return stopping || !stats.connected || dirty || keyboard.command || nfc.command ||
-                           pending || !video.empty() || !audio.empty();
+                    return stopping || !stats.connected || dirty || keyboard.Pending() || nfc.Pending() ||
+                           pending || !video.empty() || logo || sentIdle != idleRevision || !audio.empty();
                 });
-                if (stopping || !stats.connected) break;
+                if (stopping || !stats.connected || nfc.Expired()) break;
                 announce = dirty || Clock::now() >= heartbeat;
                 active = static_cast<uint8_t>(stats.active);
                 vibrating = static_cast<uint8_t>(rumble);
                 dirty = false;
-                text = std::exchange(keyboard.command, std::nullopt);
-                scan = std::exchange(nfc.command, std::nullopt);
+                text = keyboard.Take();
+                scan = nfc.Take();
                 pcm.swap(audio);
                 if (epoch != mediaEpoch)
                 {
                     video.clear();
                     epoch = mediaEpoch;
                 }
-                if (video.empty() && pending)
-                    picture = std::exchange(pending, std::nullopt);
+                // Idle and active frames share one assembly buffer in AppHook.
+                // Complete one picture before starting the other.
+                if (video.empty() && !logo)
+                {
+                    if (idle && sentIdle != idleRevision)
+                    {
+                        logo = idle;
+                        sentIdle = idleRevision;
+                        offset = 0;
+                        ++frameId;
+                    }
+                    else if (pending)
+                        picture = std::exchange(pending, std::nullopt);
+                }
             }
 
             // No locks across conversion or I/O. Revisit control and PCM between
@@ -283,7 +237,12 @@ struct barista_session
             for (size_t pos = 0; pos < pcm.size(); pos += wire::Chunk)
                 if (!wire::Send(socket, wire::Pcm, 0, 0,
                     std::span(pcm).subspan(pos, std::min(wire::Chunk, pcm.size() - pos)))) return;
-            pcm.clear();
+            if (!pcm.empty())
+            {
+                std::lock_guard lock(mutex);
+                audioChunks += (pcm.size() + wire::Chunk - 1) / wire::Chunk;
+                pcm.clear();
+            }
 
             if (picture)
             {
@@ -292,16 +251,21 @@ struct barista_session
                 offset = 0;
                 ++frameId;
             }
-            if (video.empty()) continue;
-            const size_t count = std::min(wire::Chunk, video.size() - offset);
-            if (!wire::Send(socket, wire::Video, frameId, static_cast<uint32_t>(offset),
-                            std::span(video).subspan(offset, count))) return;
+            const auto& bytes = logo ? *logo : video;
+            if (bytes.empty()) continue;
+            const size_t count = std::min(wire::Chunk, bytes.size() - offset);
+            if (!wire::Send(socket, logo ? wire::Idle : wire::Video, frameId, static_cast<uint32_t>(offset),
+                            std::span(bytes).subspan(offset, count))) return;
             offset += count;
-            if (offset == video.size())
+            if (offset == bytes.size())
             {
-                video.clear();
-                std::lock_guard lock(mutex);
-                ++stats.frames_sent;
+                if (logo) logo.reset();
+                else
+                {
+                    video.clear();
+                    std::lock_guard lock(mutex);
+                    ++stats.frames_sent;
+                }
             }
         }
     }
@@ -310,11 +274,12 @@ struct barista_session
     {
         {
             std::lock_guard lock(mutex);
-            if (stopping) return;
+            if (stopping || restart) return;
             connection = &socket;
             ++stats.revision;
             stats.connected = 1;
             stats.rejected = 0;
+            rejection.clear();
             stats.capabilities = BaseCapabilities;
             dirty = true;
         }
@@ -347,7 +312,8 @@ struct barista_session
             }
             catch (...) {} // Discovery can fail while the service is restarting.
             std::unique_lock lock(mutex);
-            wake.wait_for(lock, 500ms, [&] { return stopping.load(); });
+            wake.wait_for(lock, 500ms, [&] { return stopping || restart; });
+            restart = false;
         }
     }
 };
@@ -370,6 +336,7 @@ const char* barista_status_string(barista_status status)
         case BARISTA_NO_DATA: return "No data";
         case BARISTA_UNSUPPORTED: return "Feature unavailable";
         case BARISTA_ERROR: return "Internal error";
+        case BARISTA_STALE: return "Tag or connection changed. Scan again";
         default: return "Unknown status";
     }
 }
@@ -413,6 +380,49 @@ barista_status barista_get_stats(barista_session* s, barista_stats* out)
     return BARISTA_OK;
 }
 
+barista_status barista_get_connection_info(barista_session* s, barista_connection_info* out)
+{
+    if (!s || !out) return BARISTA_INVALID_ARGUMENT;
+    *out = {};
+    const bool available = barista::detail::endpoint_available(s->resolved);
+    std::lock_guard lock(s->mutex);
+    out->revision = s->stats.revision;
+    out->connected = s->stats.connected;
+    out->endpoint_available = available || s->stats.connected;
+    out->audio_chunks_sent = s->audioChunks;
+    out->idle_revision = s->idleRevision;
+    out->last_input_ms_ago = -1;
+    if (s->stats.connected && s->input)
+    {
+        out->last_input_ms_ago = std::chrono::duration_cast<std::chrono::milliseconds>(
+            Clock::now() - s->received).count();
+        out->input_available = out->last_input_ms_ago < 500;
+    }
+    s->resolved.copy(out->endpoint, sizeof(out->endpoint) - 1);
+    s->rejection.copy(out->rejection_reason, sizeof(out->rejection_reason) - 1);
+    return BARISTA_OK;
+}
+
+barista_status barista_reconnect(barista_session* s)
+{
+    if (!s) return BARISTA_INVALID_ARGUMENT;
+    std::lock_guard lock(s->mutex);
+    s->restart = true;
+    s->stats.connected = s->stats.capabilities = 0;
+    if (s->connection) s->connection->shutdown();
+    s->wake.notify_one();
+    return BARISTA_OK;
+}
+
+barista_status barista_set_input_callback(barista_session* s, barista_input_callback callback, void* user)
+{
+    if (!s) return BARISTA_INVALID_ARGUMENT;
+    std::lock_guard lock(s->callbackMutex);
+    s->callback = callback;
+    s->callbackUser = callback ? user : nullptr;
+    return BARISTA_OK;
+}
+
 barista_status barista_set_active(barista_session* s, int active)
 {
     if (!s || (active != 0 && active != 1)) return BARISTA_INVALID_ARGUMENT;
@@ -438,6 +448,42 @@ barista_status barista_set_rumble(barista_session* s, int enabled)
         s->wake.notify_one();
     }
     return BARISTA_OK;
+}
+
+barista_status barista_convert_i420(const barista_video_frame* frame, uint8_t* out, size_t size)
+{
+    if (!frame || !out || size < BARISTA_I420_BYTES || !barista::detail::valid_video(*frame))
+        return BARISTA_INVALID_ARGUMENT;
+    try
+    {
+        const auto data = barista::detail::convert_video(*frame);
+        std::copy(data.begin(), data.end(), out);
+        return BARISTA_OK;
+    }
+    catch (...) { return BARISTA_ERROR; }
+}
+
+barista_status barista_set_idle_frame(barista_session* s, const barista_video_frame* frame)
+{
+    if (!s || !frame || !barista::detail::valid_video(*frame)) return BARISTA_INVALID_ARGUMENT;
+    try
+    {
+        // Idle art is configured infrequently. Convert once, even across reconnects.
+        auto art = std::make_shared<const Bytes>(barista::detail::convert_video(*frame));
+        std::lock_guard lock(s->mutex);
+        s->idle = std::move(art);
+        ++s->idleRevision;
+        s->wake.notify_one();
+        return BARISTA_OK;
+    }
+    catch (...) { return BARISTA_ERROR; }
+}
+
+uint64_t barista_idle_revision(barista_session* s)
+{
+    if (!s) return 0;
+    std::lock_guard lock(s->mutex);
+    return s->idleRevision;
 }
 
 barista_status barista_submit_video(barista_session* s, const barista_video_frame* frame)
@@ -525,12 +571,24 @@ barista_status barista_request_keyboard(barista_session* s, uint32_t id, const c
         std::memcpy(data.data() + 12 + caption.size(), initial, text.size());
         std::lock_guard lock(s->mutex);
         if (!s->stats.connected) return BARISTA_DISCONNECTED;
-        const auto status = s->keyboard.Start({wire::KeyboardOpen, id, std::move(data)});
-        if (status == BARISTA_OK)
-        {
-            s->keyboardLimit = limit;
-            s->wake.notify_one();
-        }
+        const auto status = s->keyboard.Start({wire::KeyboardOpen, id, std::move(data)}, limit);
+        if (status == BARISTA_OK) s->wake.notify_one();
+        return status;
+    }
+    catch (...) { return BARISTA_ERROR; }
+}
+
+static barista_status start_scan(barista_session* s, uint32_t id, const barista_nfc_result* scanned,
+                                 uint32_t timeout_ms)
+{
+    if (!s || !id || timeout_ms < 1000 || timeout_ms > 60000) return BARISTA_INVALID_ARGUMENT;
+    try
+    {
+        std::lock_guard lock(s->mutex);
+        if (!s->stats.connected) return BARISTA_DISCONNECTED;
+        if (!(s->stats.capabilities & BARISTA_CAP_NFC)) return BARISTA_UNSUPPORTED;
+        const auto status = s->nfc.Scan(id, timeout_ms, scanned);
+        if (status == BARISTA_OK) s->wake.notify_one();
         return status;
     }
     catch (...) { return BARISTA_ERROR; }
@@ -538,15 +596,26 @@ barista_status barista_request_keyboard(barista_session* s, uint32_t id, const c
 
 barista_status barista_scan_nfc(barista_session* s, uint32_t id, uint32_t timeout_ms)
 {
-    if (!s || !id || timeout_ms < 1000 || timeout_ms > 60000) return BARISTA_INVALID_ARGUMENT;
+    return start_scan(s, id, nullptr, timeout_ms);
+}
+
+barista_status barista_check_nfc(barista_session* s, uint32_t id, const barista_nfc_result* scanned,
+                                 uint32_t timeout_ms)
+{
+    if (!scanned) return BARISTA_INVALID_ARGUMENT;
+    return start_scan(s, id, scanned, timeout_ms);
+}
+
+barista_status barista_write_nfc(barista_session* s, uint32_t id, const barista_nfc_result* scanned,
+                                 const uint8_t* replacement, size_t size)
+{
+    if (!s || !id || !scanned || !replacement || size != BARISTA_NFC_BYTES) return BARISTA_INVALID_ARGUMENT;
     try
     {
-        Bytes data(4);
-        wire::Put(data.data(), timeout_ms);
         std::lock_guard lock(s->mutex);
         if (!s->stats.connected) return BARISTA_DISCONNECTED;
-        if (!(s->stats.capabilities & BARISTA_CAP_NFC)) return BARISTA_UNSUPPORTED;
-        const auto status = s->nfc.Start({wire::NfcScan, id, std::move(data)});
+        if (!(s->stats.capabilities & BARISTA_CAP_NFC_WRITE)) return BARISTA_UNSUPPORTED;
+        const auto status = s->nfc.Write(id, *scanned, replacement);
         if (status == BARISTA_OK) s->wake.notify_one();
         return status;
     }

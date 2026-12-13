@@ -202,6 +202,116 @@ namespace
                 "reader did not stop on partial header");
     }
 
+    std::uint32_t word(const std::uint8_t* data)
+    {
+        return std::uint32_t(data[0]) | std::uint32_t(data[1]) << 8 |
+               std::uint32_t(data[2]) << 16 | std::uint32_t(data[3]) << 24;
+    }
+
+    Bytes command(SOCKET fd, std::uint32_t type, std::uint32_t id)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            std::array<std::uint8_t, 4> header{};
+            read_all(fd, header);
+            const auto length = word(header.data());
+            require(length >= 16 && length <= maxRecord, "invalid command size");
+            Bytes record(length);
+            read_all(fd, record);
+            require(std::equal(record.begin(), record.begin() + 4, "MUG1"), "invalid command magic");
+            const auto actual = word(record.data() + 4);
+            if (actual == 3 || actual == 7)
+                continue; // Activity or rumble heartbeat.
+            require(actual == type && word(record.data() + 8) == id && !word(record.data() + 12),
+                    "wrong public command order, ID or offset");
+            return Bytes(record.begin() + 16, record.end());
+        }
+        throw std::runtime_error("public command timed out");
+    }
+
+    void reply(SOCKET fd, std::uint8_t type, std::uint8_t id, const Bytes& payload)
+    {
+        auto packet = framed(16 + payload.size());
+        packet[8] = type;
+        packet[12] = id;
+        std::copy(payload.begin(), payload.end(), packet.begin() + 20);
+        send_all(fd, packet);
+    }
+
+    void await_result(auto ready, const char* reason)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (!ready())
+        {
+            require(std::chrono::steady_clock::now() < deadline, reason);
+            std::this_thread::sleep_for(2ms);
+        }
+    }
+
+    void public_keyboard(barista_session* client, SOCKET fd)
+    {
+        require(barista_request_keyboard(client, 41, "A", "", 1, 0) == BARISTA_OK, "keyboard A refused");
+        const auto first = command(fd, 8, 41);
+        require(first.size() == 13 && first.back() == 'A', "missing keyboard A");
+        require(barista_cancel_keyboard(client, 41) == BARISTA_OK, "keyboard A cancellation refused");
+        require(barista_request_keyboard(client, 42, "B", "", 8, 0) == BARISTA_OK, "keyboard B refused");
+        require(command(fd, 9, 41).empty(), "cancel should have no payload");
+        const auto second = command(fd, 8, 42);
+        require(second.size() == 13 && second.back() == 'B', "missing replacement keyboard");
+
+        // The new submission can arrive before acknowledgement of the old cancellation.
+        reply(fd, 10, 42, {0, 0, 0, 0, 'o', 'k'});
+        reply(fd, 10, 41, {1, 0, 0, 0});
+        barista_keyboard_result result{};
+        auto poll = [&] { return barista_poll_keyboard(client, &result) == BARISTA_OK; };
+        await_result(poll, "missing keyboard B reply");
+        require(result.id == 42 && result.outcome == BARISTA_KEYBOARD_SUBMITTED &&
+                std::string_view(result.text) == "ok", "incorrect replacement reply");
+        await_result(poll, "missing keyboard A cancellation");
+        require(result.id == 41 && result.outcome == BARISTA_KEYBOARD_CANCELLED && !result.text[0],
+                "incorrect cancellation reply");
+        require(barista_poll_keyboard(client, &result) == BARISTA_NO_DATA, "duplicate keyboard reply");
+    }
+
+    void public_nfc(barista_session* client, SOCKET fd)
+    {
+        reply(fd, 11, 0, {3, 0, 0, 0});
+        constexpr auto caps = BARISTA_CAP_NFC | BARISTA_CAP_NFC_WRITE;
+        await_result([&] { return (barista_capabilities(client) & caps) == caps; }, "missing NFC capabilities");
+        require(barista_scan_nfc(client, 51, 1500) == BARISTA_OK, "NFC scan refused");
+        const auto request = command(fd, 12, 51);
+        require(request.size() == 4 && word(request.data()) == 1500, "NFC scan timeout mismatch");
+
+        Bytes pages(BARISTA_NFC_BYTES);
+        constexpr std::uint8_t marker[]{0xf1, 0x10, 0xff, 0xee};
+        std::copy_n(marker, 4, pages.begin() + 12);
+        Bytes found{0, 0, 0, 0, 17, 0, 0, 0};
+        found.insert(found.end(), pages.begin(), pages.end());
+        reply(fd, 15, 51, found);
+        barista_nfc_result scan{};
+        await_result([&] { return barista_poll_nfc(client, &scan) == BARISTA_OK; }, "missing NFC scan result");
+        require(scan.id == 51 && scan.outcome == BARISTA_NFC_FOUND && scan.generation == 17 &&
+                std::equal(pages.begin(), pages.end(), scan.pages), "incorrect scan data");
+
+        auto replacement = pages;
+        replacement[128] = 0x5a;
+        require(barista_write_nfc(client, 52, &scan, replacement.data(), replacement.size()) == BARISTA_OK,
+                "NFC write refused");
+        const auto write = command(fd, 13, 52);
+        require(write.size() == 4 + 2 * pages.size() && word(write.data()) == 17 &&
+                std::equal(pages.begin(), pages.end(), write.begin() + 4) &&
+                std::equal(replacement.begin(), replacement.end(), write.begin() + 4 + pages.size()),
+                "incorrect generation, expected pages or desired pages");
+        Bytes verified{1, 0, 0, 0, 18, 0, 0, 0};
+        verified.insert(verified.end(), replacement.begin(), replacement.end());
+        reply(fd, 15, 52, verified);
+        barista_nfc_result written{};
+        await_result([&] { return barista_poll_nfc(client, &written) == BARISTA_OK; }, "missing NFC write result");
+        require(written.id == 52 && written.outcome == BARISTA_NFC_WRITTEN && written.generation == 18 &&
+                std::equal(replacement.begin(), replacement.end(), written.pages), "incorrect verified write data");
+    }
+
     void public_session(SOCKET listener)
     {
         using Clock = std::chrono::steady_clock;
@@ -240,6 +350,8 @@ namespace
             Bytes record(header[0]);
             read_all(peer.fd, record);
             require(std::equal(record.begin(), record.begin() + 4, "MUG1"), "public record magic");
+            if (record[4] == 3)
+                require(word(record.data() + 12) == 0x3143464e, "missing NFC1 announcement");
             if (record[4] == 3 || record[4] == 7)
                 continue; // Activity and rumble announcements precede media.
             constexpr std::uint8_t samples[]{1, 0, 254, 255, 3, 0, 252, 255};
@@ -248,6 +360,8 @@ namespace
             heard = true;
         }
         require(heard, "public PCM did not arrive");
+        public_keyboard(raw, peer.fd);
+        public_nfc(raw, peer.fd);
         const auto start = Clock::now();
         client.reset();
         require(Clock::now() - start < 1s, "barista_close stalled on an idle peer");

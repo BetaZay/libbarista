@@ -1,14 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
-project(libbarista VERSION 0.1.0 DESCRIPTION "Barista GamePad client SDK" LANGUAGES C CXX)
+project(libbarista VERSION 0.2.0 DESCRIPTION "Barista GamePad client SDK" LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 option(BUILD_SHARED_LIBS "Build a shared library" ON)
 option(BARISTA_BUILD_EXAMPLES "Build consumer examples" ON)
-set(BARISTA_SOURCE_DIR "" CACHE PATH "Optional Barista checkout for Linux server compatibility test")
+set(BARISTA_SOURCE_DIR "" CACHE PATH "Optional Barista checkout for the Linux engine library and compatibility test")
 
-set(core src/client.cpp src/pixels.cpp)
+set(core src/client.cpp src/info.cpp src/pixels.cpp)
 if(WIN32)
     set(platform src/windows.cpp src/windows_discovery.cpp)
     set(platform_libs ws2_32 bcrypt advapi32 windowsapp)
@@ -49,6 +49,13 @@ else()
     target_compile_definitions(barista PUBLIC BARISTA_STATIC)
 endif()
 
+set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/Barista")
+set(BARISTA_HAS_ENGINE OFF)
+if(BARISTA_SOURCE_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(BARISTA_HAS_ENGINE ON)
+    add_subdirectory(engine)
+endif()
+
 if(BARISTA_BUILD_EXAMPLES)
     add_subdirectory(examples)
 endif()
@@ -70,6 +77,10 @@ if(BUILD_TESTING)
     target_link_libraries(c_api PRIVATE Barista::barista)
     add_test(NAME c_api COMMAND c_api)
     set_tests_properties(c_api PROPERTIES TIMEOUT 10)
+    if(TARGET barista-loopback)
+        add_test(NAME loopback COMMAND barista-loopback)
+        set_tests_properties(loopback PROPERTIES TIMEOUT 10)
+    endif()
 
     if(WIN32)
         barista_test(windows_transport src/windows.cpp ${core})
@@ -77,17 +88,15 @@ if(BUILD_TESTING)
     else()
         barista_test(linux_session)
         target_link_libraries(linux_session PRIVATE Barista::barista)
-        if(BARISTA_SOURCE_DIR)
-            barista_test(barista_server
-                "${BARISTA_SOURCE_DIR}/core/api/app_hook.cpp"
-                "${BARISTA_SOURCE_DIR}/core/api/app_hook_pixels.cpp")
-            target_include_directories(barista_server PRIVATE "${BARISTA_SOURCE_DIR}/core")
-            target_link_libraries(barista_server PRIVATE Barista::barista)
+        if(BARISTA_HAS_ENGINE AND EXISTS "${BARISTA_SOURCE_DIR}/core/drh/nfc_protocol.h")
+            barista_test(barista_server)
+            target_include_directories(barista_server PRIVATE
+                "${CMAKE_CURRENT_BINARY_DIR}/engine/include/barista/engine" "${BARISTA_SOURCE_DIR}/core")
+            target_link_libraries(barista_server PRIVATE Barista::barista Barista::engine)
         endif()
     endif()
 endif()
 
-set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/Barista")
 install(TARGETS barista EXPORT BaristaTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -97,7 +106,7 @@ install(EXPORT BaristaTargets NAMESPACE Barista:: DESTINATION ${config_dir})
 configure_package_config_file(cmake/BaristaConfig.cmake.in "${PROJECT_BINARY_DIR}/BaristaConfig.cmake"
     INSTALL_DESTINATION ${config_dir})
 write_basic_package_version_file("${PROJECT_BINARY_DIR}/BaristaConfigVersion.cmake"
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
+    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
 install(FILES "${PROJECT_BINARY_DIR}/BaristaConfig.cmake" "${PROJECT_BINARY_DIR}/BaristaConfigVersion.cmake"
     DESTINATION ${config_dir})
 install(FILES LICENSE README.md NOTICE.md DESTINATION ${CMAKE_INSTALL_DOCDIR})

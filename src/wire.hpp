@@ -18,9 +18,9 @@ namespace barista::wire
     constexpr size_t Header = 16, Chunk = 16384;
     enum Type : uint32_t
     {
-        Video = 1, Active = 3, Pcm = 4, Input = 5, Reject = 6, Rumble = 7,
+        Video = 1, Idle = 2, Active = 3, Pcm = 4, Input = 5, Reject = 6, Rumble = 7,
         KeyboardOpen = 8, KeyboardCancel = 9, KeyboardReply = 10,
-        NfcCapabilities = 11, NfcScan = 12, NfcCancel = 14, NfcReply = 15
+        NfcCapabilities = 11, NfcScan = 12, NfcWrite = 13, NfcCancel = 14, NfcReply = 15
     };
 
     inline void Put(uint8_t* dst, uint32_t value)
@@ -120,7 +120,7 @@ namespace barista::wire
     {
         if (data.size() < 8) return false;
         const uint32_t outcome = Get(data.data());
-        if (outcome == BARISTA_NFC_FOUND)
+        if (outcome == BARISTA_NFC_FOUND || outcome == BARISTA_NFC_WRITTEN)
         {
             if (data.size() != 8 + BARISTA_NFC_BYTES) return false;
             std::copy(data.begin() + 8, data.end(), reply.pages);

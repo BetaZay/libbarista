@@ -1,7 +1,9 @@
 @PACKAGE_INIT@
-if(NOT @BUILD_SHARED_LIBS@)
+if(NOT @BUILD_SHARED_LIBS@ OR @BARISTA_HAS_ENGINE@)
     include(CMakeFindDependencyMacro)
     find_dependency(Threads)
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/BaristaTargets.cmake")
+set(Barista_barista_FOUND TRUE)
+set(Barista_engine_FOUND @BARISTA_HAS_ENGINE@)
 check_required_components(Barista)

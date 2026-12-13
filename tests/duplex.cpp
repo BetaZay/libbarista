@@ -2,6 +2,7 @@
 #include "transport.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -132,6 +133,19 @@ namespace
             std::lock_guard lock(peer.mutex);
             return peer.writing && peer.reading;
         };
+        struct Samples
+        {
+            barista::GamePad* pad;
+            std::atomic_bool delivered{false};
+        } samples{&lifetime};
+        require(lifetime.SetInputCallback([](const barista_input* sample, void* user) {
+            auto& state = *static_cast<Samples*>(user);
+            barista_input latest{};
+            // The callback can read the sample and unregister itself.
+            state.delivered = state.pad->ReadInput(latest) == BARISTA_OK &&
+                sample->sequence == 0x1234 && latest.received_ns == sample->received_ns &&
+                latest.revision == sample->revision && state.pad->SetInputCallback(nullptr) == BARISTA_OK;
+        }, &samples) == BARISTA_OK, "register input callback");
         picture(1, BARISTA_OK);
         await(both_blocked, "reader and writer did not overlap");
         {
@@ -142,6 +156,7 @@ namespace
         barista_input input{};
         await([&] { return barista_read_input(session, &input) == BARISTA_OK; }, "input stalled behind video");
         require(input.sequence == 0x1234 && input.buttons == 0x8000, "input corrupted");
+        await([&] { return samples.delivered.load(); }, "callback blocked behind video or session lock");
 
         picture(2, BARISTA_OK);
         picture(3, BARISTA_REPLACED);
@@ -169,6 +184,10 @@ namespace
         barista_stats stats{};
         require(lifetime.Stats(stats) == BARISTA_OK && stats.frames_sent == 2 && stats.frames_replaced == 1 &&
                 stats.input_reports == 1 && stats.revision == 1, "incorrect activity counters");
+        barista_connection_info details{};
+        require(lifetime.ConnectionInfo(details) == BARISTA_OK && details.revision == 1 &&
+                details.connected && details.audio_chunks_sent == 1 && details.last_input_ms_ago >= 0,
+                "incorrect connection diagnostics");
         const std::vector<int16_t> full(4800 * 2, 0);
         submit([&] { return lifetime.SubmitAudio(full.data(), 4800); }, BARISTA_OK, "full PCM queue");
         submit([&] { return lifetime.SubmitAudio(audio, 1); }, BARISTA_REPLACED, "PCM queue overflow");

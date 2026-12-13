@@ -1,8 +1,7 @@
-// Optional compatibility test. Only the client uses libbarista. The server
-// is built from the specified Barista checkout and never starts the radio.
+// Exercise both SDK targets using the real Barista server and a simulated reader.
 #include <barista/barista.h>
-#include <api/app_hook.h>
-#include <api/nfc_reader.h>
+#include <barista/engine.hpp>
+#include <drh/nfc_protocol.h>
 
 #include <algorithm>
 #include <array>
@@ -39,32 +38,88 @@ namespace
     class TestReader final : public NfcReader
     {
     public:
+        static NfcTag initial_tag()
+        {
+            NfcTag tag;
+            tag.uid = {4, 1, 2, 3, 4, 5, 6};
+            tag.version = {0, 4, 4, 2, 1, 0, 0x11, 3};
+            tag.pages.assign(Ntag215Bytes, 0xab);
+            std::copy_n(tag.uid.begin(), 3, tag.pages.begin());
+            std::copy_n(tag.uid.begin() + 3, 4, tag.pages.begin() + 4);
+            constexpr std::array<uint8_t, 4> marker{0xf1, 0x10, 0xff, 0xee};
+            std::copy(marker.begin(), marker.end(), tag.pages.begin() + 12);
+            return tag;
+        }
+
         std::optional<uint32_t> try_start_nfc_scan(uint16_t timeout) override
         {
             if (timeout != 1500) return std::nullopt;
-            return 7;
+            state = NfcScanState::Found;
+            return ++generation;
         }
 
         NfcScanStatus nfc_scan() const override
         {
             NfcScanStatus result;
-            result.generation = 7;
-            result.state = NfcScanState::Found;
-            result.tag.emplace().pages.assign(Ntag215Bytes, 0xab);
+            result.generation = generation;
+            result.state = state;
+            result.tag = tag;
             return result;
         }
 
         void cancel_nfc_scan(uint32_t) override {}
-        bool start_nfc_write(uint32_t, std::span<const uint8_t>, std::span<const uint8_t>) override
+        bool start_nfc_write(uint32_t previous, std::span<const uint8_t> expected,
+                             std::span<const uint8_t> desired) override
         {
-            return false;
+            // Apply the engine's own protected-page checks to an in-memory image.
+            if (previous != generation || !std::ranges::equal(expected, tag.pages) ||
+                !barista::drh::IsAmiiboSave(tag, desired))
+                return false;
+            tag.pages.assign(desired.begin(), desired.end());
+            ++generation;
+            state = NfcScanState::Written;
+            return true;
         }
+
+    private:
+        NfcTag tag = initial_tag();
+        uint32_t generation = 6;
+        NfcScanState state = NfcScanState::Idle;
     };
+
+    void check_nfc(barista_session* client)
+    {
+        auto read_result = [&](uint32_t id, uint32_t outcome, uint32_t generation,
+                               std::span<const uint8_t> expected) {
+            barista_nfc_result result{};
+            await([&] { return barista_poll_nfc(client, &result) == BARISTA_OK; }, "NFC reply");
+            require(result.id == id && result.outcome == outcome && result.generation == generation &&
+                    std::ranges::equal(result.pages, expected), "NFC result mismatch");
+            return result;
+        };
+        require(bool(barista_capabilities(client) & BARISTA_CAP_NFC_WRITE) == NfcWriteSupported,
+                "incorrect NFC write capability");
+        require(barista_scan_nfc(client, 2, 1500) == BARISTA_OK, "scan NFC");
+        auto pages = TestReader::initial_tag().pages;
+        const auto scanned = read_result(2, BARISTA_NFC_FOUND, 7, pages);
+        if (!NfcWriteSupported) return;
+
+        pages[128] ^= 0x55;
+        require(barista_write_nfc(client, 3, &scanned, pages.data(), pages.size()) == BARISTA_OK,
+                "write after scan");
+        const auto written = read_result(3, BARISTA_NFC_WRITTEN, 8, pages);
+        pages[519] ^= 0x7f;
+        require(barista_write_nfc(client, 4, &written, pages.data(), pages.size()) == BARISTA_OK,
+                "write using verified result");
+        read_result(4, BARISTA_NFC_WRITTEN, 9, pages);
+        require(barista_scan_nfc(client, 5, 1500) == BARISTA_OK, "rescan after write");
+        read_result(5, BARISTA_NFC_FOUND, 10, pages);
+    }
 
     void run(const std::string& path)
     {
         TestReader reader;
-        AppHook server(reader);
+        barista::Engine server(reader);
         std::string error;
         if (!server.start(path, error)) throw std::runtime_error(error);
 
@@ -76,8 +131,13 @@ namespace
 
         std::vector<uint8_t> rgb(854 * 480 * 3);
         for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = static_cast<uint8_t>(i % 251);
-        const auto reference = AppHook::rgb_to_i420(rgb, 854, 480);
+        const auto reference = barista::Engine::rgb_to_i420(rgb, 854, 480);
         const barista_video_frame frame{BARISTA_RGB24, 854, 480, rgb.data(), rgb.size(), 0};
+        std::vector<uint8_t> converted(FrameBytes);
+        require(barista_convert_i420(&frame, converted.data(), converted.size() - 1) == BARISTA_INVALID_ARGUMENT,
+                "undersized conversion buffer accepted");
+        require(barista_convert_i420(&frame, converted.data(), converted.size()) == BARISTA_OK &&
+                converted == reference, "offline conversion differs from Barista");
         await([&] { return barista_submit_video(client, &frame) == BARISTA_OK; }, "submit RGB");
         std::fill(rgb.begin(), rgb.end(), 0); // The caller may immediately reuse its storage.
         std::vector<uint8_t> received(FrameBytes);
@@ -120,20 +180,35 @@ namespace
         require(result.id == 1 && result.outcome == BARISTA_KEYBOARD_SUBMITTED &&
                 std::strcmp(result.text, "Bob") == 0, "keyboard result mismatch");
 
-        require(barista_scan_nfc(client, 2, 1500) == BARISTA_OK, "scan NFC");
-        barista_nfc_result tag{};
-        await([&] { return barista_poll_nfc(client, &tag) == BARISTA_OK; }, "read NFC");
-        require(tag.id == 2 && tag.generation == 7 && tag.outcome == BARISTA_NFC_FOUND &&
-                std::ranges::all_of(tag.pages, [](uint8_t byte) { return byte == 0xab; }),
-                "NFC scan mismatch");
+        check_nfc(client);
+
+        const std::vector<uint8_t> fallback(FrameBytes, 128);
+        require(server.set_idle_frame(fallback), "set server idle fallback");
+        const auto logo = barista::Engine::rgb_to_i420(rgb, 854, 480); // The caller cleared rgb above.
+        const auto before = barista_idle_revision(client);
+        const auto serverBefore = server.idle_revision();
+        await([&] { return barista_set_idle_frame(client, &frame) == BARISTA_OK; }, "set connector logo");
+        std::fill(rgb.begin(), rgb.end(), 255);
+        await([&] { return barista_idle_revision(client) > before && server.idle_revision() > serverBefore; },
+              "idle revisions did not advance");
+        require(server.read_video(received, active) && active && received == reference,
+                "idle logo replaced active video");
+        barista_app_info info{};
+        require(barista_get_app_info(path.c_str(), &info) == BARISTA_OK &&
+                info.pid == static_cast<uint32_t>(::getpid()) && info.uid == ::geteuid() &&
+                info.connected_at != 0 && info.last_seen >= info.connected_at &&
+                info.name == server.connected_app().name && info.idle_logo == path + ".idle.i420",
+                "app identity or idle logo metadata mismatch");
 
         require(barista_set_active(client, 0) == BARISTA_OK, "set inactive");
         await([&] {
-            server.read_video(received, active);
-            return !active && !server.read_rumble();
-        }, "stop streaming and rumble");
+            return server.read_video(received, active) && !active && received == logo && !server.read_rumble();
+        }, "show connector logo and stop rumble");
         lifetime.reset();
         await([&] { return !server.connected(); }, "disconnect");
+        require(server.read_video(received, active) && !active && received == fallback,
+                "server fallback missing after disconnect");
+        require(barista_get_app_info(path.c_str(), &info) != BARISTA_OK, "stale app metadata");
     }
 }
 

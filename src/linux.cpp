@@ -1,4 +1,5 @@
 #include "transport.hpp"
+#include "info.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -56,6 +57,9 @@ namespace barista::detail
                     return false;
 
                 // Independent workers can block on this socket. Only sends expire.
+                const int bufferSize = 2 * 1024 * 1024;
+                (void)::setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &bufferSize, sizeof(bufferSize));
+                (void)::setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &bufferSize, sizeof(bufferSize));
                 const timeval timeout{0, 100000};
                 return ::setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0 &&
                        ::fcntl(fd_, F_SETFL, 0) == 0;
@@ -111,7 +115,7 @@ namespace barista::detail
     {
         if (stopping || !valid_endpoint(endpoint)) return {};
         const uid_t uid = ::geteuid();
-        const auto path = is_local(endpoint) ? "/run/barista/media-" + std::to_string(uid) + ".sock" : endpoint;
+        const auto path = effective_endpoint(endpoint);
         auto connection = std::make_unique<LinuxConnection>();
         if (!connection->open(path, uid) || stopping) return {};
         return connection;
