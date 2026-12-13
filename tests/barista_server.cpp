@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Adapted Barista's AppHook integration tests for libbarista on 2026-12-13. See NOTICE.md.
+
 // Exercise both SDK targets using the real Barista server and a simulated reader.
 #include <barista/barista.h>
 #include <barista/engine.hpp>

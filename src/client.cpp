@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Adapted Barista's AppHook session and media handling for libbarista on 2026-12-13. See NOTICE.md.
+
 #include <barista/barista.h>
 #include "info.hpp"
 #include "pixels.hpp"

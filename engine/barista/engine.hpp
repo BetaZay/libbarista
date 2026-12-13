@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
 #pragma once
 
 #include <barista/engine/api/app_hook.h>

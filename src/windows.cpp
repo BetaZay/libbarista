@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Adapted Barista's Windows framing and authentication for libbarista on 2026-12-13. See NOTICE.md.
+
 // Windows AppHook framing and authentication adapted from Barista.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
 #include <barista/barista.hpp>
 #include "transport.hpp"
 

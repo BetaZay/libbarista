@@ -109,6 +109,10 @@ These commands use PowerShell or Bash. In Command Prompt, replace `$PWD` with `%
 
 The standard tests use local fixtures and no Wi-Fi adapter. On Linux, add `-DBARISTA_SOURCE_DIR=/absolute/path/to/Barista` to build the optional engine target. A full checkout also enables a real-server integration test with a synthetic NFC reader. It compares converted frames, reads a tag, saves twice and rescans. The engine-enabled package includes the matching upstream files under `share/doc/libbarista/engine-source`. Point `BARISTA_SOURCE_DIR` there to rebuild the library without a full checkout.
 
-## Scope and licensing
+## Project scope
 
-This SDK is a separate project. Existing Cemu and Azahar integrations continue using their current code until migrated. Shared-memory media and a guest-free Windows radio backend are future work. See [NOTICE.md](NOTICE.md) for upstream attribution and [LICENSE](LICENSE) for the GPL version 2 license.
+This SDK is a separate project. Existing Cemu and Azahar integrations continue using their current code until migrated. Shared-memory media and a guest-free Windows radio backend are future work.
+
+## License
+
+libbarista is licensed under the [GNU General Public License version 2 only](LICENSE) (`GPL-2.0-only`). See [NOTICE.md](NOTICE.md) for copyright, upstream sources and modifications.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Adapted Barista's AppHook connection metadata parsing for libbarista on 2026-12-13. See NOTICE.md.
+
 #include "info.hpp"
 #include "transport.hpp"
 #include <barista/barista.h>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Adapted Barista's Unix socket transport for libbarista on 2026-12-13. See NOTICE.md.
+
 #include "transport.hpp"
 #include "info.hpp"
 

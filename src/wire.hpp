@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Adapted Barista's MUG1 protocol and GamePad decoding for libbarista on 2026-12-13. See NOTICE.md.
+
 #pragma once
 
 #include <barista/barista.h>
