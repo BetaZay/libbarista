@@ -1,6 +1,6 @@
 # libbarista
 
-Connect a desktop app to a Wii U GamePad through [Barista](https://github.com/BetaZay/Barista). The SDK handles service discovery, reconnects, video conversion, audio buffering and input decoding. It exposes a C99 interface and a move-only C++17 wrapper. The library itself builds with C++20.
+Connect a desktop app to a Wii U GamePad through [Barista](https://github.com/ProjectBarista/Barista). The SDK handles service discovery, reconnects, video conversion, audio buffering and input decoding. It exposes a C99 interface and a move-only C++17 wrapper. The library itself builds with C++20.
 
 Version 0.3.0 includes a standalone Linux media server and the client SDK. Both use the same private MUG1 protocol, including support for existing Barista installations. The C client ABI remains at version 1. Rebuild C++ engine consumers against the new headers and static library.
 
