@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 // Adapted from Barista core/api/app_hook_nfc.h (b41ece5). See NOTICE.md.
 
 #pragma once

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 // Shared Linux lock reader, adapted from Barista core/api/app_hook.cpp. See NOTICE.md.
 
 #pragma once

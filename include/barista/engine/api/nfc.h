@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: 0BSD
 #pragma once
 // A tag read by the GamePad's NFC reader, and helpers shared by the engine,
 // service and applications. An amiibo is an NXP NTAG215: 135 pages of 4 bytes.

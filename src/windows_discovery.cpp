@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 // Adapted Barista's Windows service discovery for libbarista on 2026-12-13. See NOTICE.md.
 
 // Barista's Windows service owns discovery and checks the calling account.

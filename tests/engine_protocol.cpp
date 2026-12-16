@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 // Adapted from Barista core/tests/app_hook_nfc_tests.cpp (b41ece5). See NOTICE.md.
 
 #include <barista/engine.hpp>

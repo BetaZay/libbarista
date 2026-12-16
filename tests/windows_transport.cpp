@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 // Adapted Barista's Windows stream tests for libbarista on 2026-12-13. See NOTICE.md.
 
 // Only service discovery is replaced. Exercise BMH1 over an actual TCP socket.

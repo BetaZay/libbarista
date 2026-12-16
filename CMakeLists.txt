@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(libbarista VERSION 0.3.0 DESCRIPTION "Barista GamePad SDK" LANGUAGES C CXX)
+project(libbarista VERSION 0.3.1 DESCRIPTION "Barista GamePad SDK" LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -144,4 +144,5 @@ else()
     set(CPACK_GENERATOR TGZ)
 endif()
 set(CPACK_PACKAGE_FILE_NAME "libbarista-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 include(CPack)

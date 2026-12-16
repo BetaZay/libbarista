@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 // Adapted Barista's RGB to I420 conversion for libbarista on 2026-12-13. See NOTICE.md.
 
 #include "pixels.hpp"

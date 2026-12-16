@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 
 // A save is opt-in. It always starts with a fresh scan and checks the caller's
 // original image before asking the engine to change a physical amiibo.

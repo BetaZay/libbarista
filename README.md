@@ -2,7 +2,7 @@
 
 Connect a desktop app to a Wii U GamePad through [Barista](https://github.com/ProjectBarista/Barista). The SDK handles service discovery, reconnects, video conversion, audio buffering and input decoding. It exposes a C99 interface and a move-only C++17 wrapper. The library itself builds with C++20.
 
-Version 0.3.0 includes a standalone Linux media server and the client SDK. Both use the same private MUG1 protocol, including support for existing Barista installations. The C client ABI remains at version 1. Rebuild C++ engine consumers against the new headers and static library.
+Version 0.3.1 includes a standalone Linux media server and the client SDK. Both use the same private MUG1 protocol, including support for existing Barista installations. The C client ABI remains at version 1. Rebuild C++ engine consumers against the new headers and static library.
 
 Apps link to `Barista::barista`. A Linux host serving a GamePad session links to `Barista::engine`. Barista owns pairing, the Wi-Fi adapter and physical device access.
 
@@ -127,4 +127,6 @@ Pairing, adapter setup, radio streaming and the guest-free Windows backend belon
 
 ## License
 
-libbarista is licensed under the [GNU General Public License version 2 only](LICENSE) (`GPL-2.0-only`). See [NOTICE.md](NOTICE.md) for copyright, upstream sources and modifications.
+Starting with version 0.3.1, libbarista uses the [BSD Zero Clause License](LICENSE) (`0BSD`). You can use, modify, statically or dynamically link, and redistribute the SDK in open source or commercial applications. The SDK requires neither attribution nor disclosure of your application's source code.
+
+See [NOTICE.md](NOTICE.md) for source credits and the licensing history of earlier versions.

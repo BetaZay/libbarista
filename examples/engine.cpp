@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 
 // Linux only. Run a private software loopback with no reader or radio.
 #include <barista/barista.hpp>

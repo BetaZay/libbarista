@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 // Adapted from the Linux server in Barista core/api/app_hook.cpp (b41ece5).
 // The SDK owns the wire codec and the server. See NOTICE.md.
 

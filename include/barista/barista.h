@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: 0BSD
 
 /* libbarista client API. See LICENSE and NOTICE.md. */
 #ifndef BARISTA_BARISTA_H
